@@ -9,6 +9,7 @@ import {
   selectRankedCrossFileCandidates
 } from './definition-candidate-ranking'
 import { resolveDirectImportDefinitions } from './direct-import-definition-resolver'
+import { findEcmascriptReexportAtCursor } from './ecmascript-reexport-at-cursor'
 import {
   extractImportSpecifierAtColumn,
   isImportOrExportLine,
@@ -111,7 +112,6 @@ export async function resolveSymbolDefinitions(
     return []
   }
 
-  const cursorOnImportLine = isImportOrExportLine(request.lineText, grammar.family)
   const cacheKey = buildCacheKey(request)
   const cached = resolutionCache.get(cacheKey)
   if (cached) {
@@ -155,10 +155,22 @@ export async function resolveSymbolDefinitions(
     return []
   }
 
-  const lookupSameFile = async (): Promise<{
-    targets: SymbolDefinitionTarget[]
-    ownDeclTargets: SymbolDefinitionTarget[]
-  }> => {
+  const reexportAtCursor =
+    hasWorktree && grammar.family === 'ecmascript'
+      ? await findEcmascriptReexportAtCursor(
+          grammar.id,
+          request.sourceText,
+          request.lineNumber,
+          request.column
+        )
+      : null
+  if (request.signal?.aborted) {
+    return []
+  }
+  const cursorOnImportLine =
+    Boolean(reexportAtCursor) || isImportOrExportLine(request.lineText, grammar.family)
+
+  const lookupSameFile = async (): Promise<SymbolDefinitionTarget[] | null> => {
     const sites = await findDefs(grammar.id, request.sourceText, request.symbolName)
     const targets: SymbolDefinitionTarget[] = []
     const ownDeclTargets: SymbolDefinitionTarget[] = []
@@ -170,7 +182,10 @@ export async function resolveSymbolDefinitions(
         targets.push(target)
       }
     }
-    return { targets, ownDeclTargets }
+    if (request.stopIfCursorOnOwnDefinition && ownDeclTargets.length > 0) {
+      return []
+    }
+    return targets.length > 0 ? targets : ownDeclTargets.length > 0 ? [ownDeclTargets[0]] : null
   }
 
   // 2. Prefer same-file definitions over imports so shadowing local bindings win.
@@ -180,18 +195,9 @@ export async function resolveSymbolDefinitions(
     if (request.signal?.aborted) {
       return []
     }
-    if (request.stopIfCursorOnOwnDefinition && sameFile.ownDeclTargets.length > 0) {
-      resolutionCache.set(cacheKey, [])
-      return []
-    }
-    if (sameFile.targets.length > 0) {
-      resolutionCache.set(cacheKey, sameFile.targets)
-      return sameFile.targets
-    }
-    if (sameFile.ownDeclTargets.length > 0) {
-      const ownResult = [sameFile.ownDeclTargets[0]]
-      resolutionCache.set(cacheKey, ownResult)
-      return ownResult
+    if (sameFile) {
+      resolutionCache.set(cacheKey, sameFile)
+      return sameFile
     }
   }
 
@@ -203,6 +209,7 @@ export async function resolveSymbolDefinitions(
       sourceText: request.sourceText,
       symbolName: request.symbolName,
       family: grammar.family,
+      reexportAtCursor,
       cacheScopeKey,
       signal: request.signal,
       host,
@@ -223,18 +230,9 @@ export async function resolveSymbolDefinitions(
     if (request.signal?.aborted) {
       return []
     }
-    if (request.stopIfCursorOnOwnDefinition && sameFile.ownDeclTargets.length > 0) {
-      resolutionCache.set(cacheKey, [])
-      return []
-    }
-    if (sameFile.targets.length > 0) {
-      resolutionCache.set(cacheKey, sameFile.targets)
-      return sameFile.targets
-    }
-    if (sameFile.ownDeclTargets.length > 0) {
-      const ownResult = [sameFile.ownDeclTargets[0]]
-      resolutionCache.set(cacheKey, ownResult)
-      return ownResult
+    if (sameFile) {
+      resolutionCache.set(cacheKey, sameFile)
+      return sameFile
     }
   }
 
