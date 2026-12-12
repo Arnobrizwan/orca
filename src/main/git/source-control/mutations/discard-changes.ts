@@ -2,6 +2,7 @@ import { lstat } from 'node:fs/promises'
 import * as path from 'node:path'
 import { forEachWithConcurrency } from '../../../../shared/concurrency/map-with-concurrency'
 import { isDefinitiveAbsence } from '../../../../shared/errors/definitive-filesystem-absence'
+import { joinWslUncGitPath } from '../../../../shared/file-access/wsl-paths'
 import { resolveWorktreeHostPath } from '../../../../shared/git/metadata/git-metadata-path'
 import {
   removeSafeUntrackedDiscardTarget,
@@ -35,7 +36,8 @@ function guardTrackedRestore(
   const files = [...indexFilePaths]
   return async () => {
     await forEachWithConcurrency(files, 16, async (file) => {
-      const stats = await lstat(path.resolve(hostWorktree, file)).catch((error: unknown) => {
+      const hostFile = joinWslUncGitPath(hostWorktree, file) ?? path.resolve(hostWorktree, file)
+      const stats = await lstat(hostFile).catch((error: unknown) => {
         if (!isDefinitiveAbsence(error)) {
           throw error
         }
