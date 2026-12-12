@@ -1,5 +1,11 @@
+import type { Node } from '@vscode/tree-sitter-wasm'
 import { resolveGrammarForFile, type TreeSitterGrammarId } from './language-grammar-registry'
-import { MAX_PARSE_BYTES, type SymbolDefinitionSite } from './tree-sitter-runtime'
+import {
+  MAX_PARSE_BYTES,
+  nodeToSite,
+  withParsedTree,
+  type SymbolDefinitionSite
+} from './tree-sitter-runtime'
 
 export type BarrelReexportLink = {
   specifier: string
@@ -21,61 +27,89 @@ const LOCAL_EXPORT_LIST_PATTERN =
   /^[^\S\r\n]*export\s+(?:type\s+)?\{([^};]{0,2048})\}(?!\s*from\b)/gm
 const ALIAS_EXPORT_PATTERN = /^([$\w]+)\s+as\s+([$\w]+)$/
 
-/** Strips JS/TS `//` and `/* *\/` comments while preserving string literals and newlines. */
-function stripCommentsPreservingStrings(text: string): string {
-  let out = ''
-  let i = 0
-  let quote: string | null = null
-  while (i < text.length) {
-    const ch = text[i]
-    const next = text[i + 1]
-    if (quote) {
-      out += ch
-      if (ch === '\\' && i + 1 < text.length) {
-        out += next
-        i += 2
-        continue
-      }
-      if (ch === quote) {
-        quote = null
-      }
-      i += 1
+const POSSIBLE_EXPORT_LIST = /\bexport\s*(?:type\b|[{*]|\/[/*])/
+
+function maskNonCode(sourceText: string, root: Node): string {
+  let text = ''
+  let end = 0
+  for (const node of root.descendantsOfType(['comment', 'template_string'])) {
+    if (!node || node.startIndex < end) {
       continue
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch
-      out += ch
-      i += 1
-      continue
-    }
-    if (ch === '/' && next === '/') {
-      i += 2
-      while (i < text.length && text[i] !== '\n') {
-        i += 1
-      }
-      continue
-    }
-    if (ch === '/' && next === '*') {
-      i += 2
-      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
-        if (text[i] === '\n') {
-          out += '\n'
-        }
-        i += 1
-      }
-      i += 2
-      continue
-    }
-    out += ch
-    i += 1
+    text += sourceText.slice(end, node.startIndex)
+    // Keep templates from acting as whitespace between export tokens.
+    text += node.text.replace(/[^\r\n]/g, node.type === 'comment' ? ' ' : '#')
+    end = node.endIndex
   }
-  return out
+  return text + sourceText.slice(end)
 }
 
-function isDeclarationExported(lines: readonly string[], lineNumber: number): boolean {
+function isExportedBinding(name: Node): boolean {
+  let binding = name
+  let declaration = name.parent
+  while (declaration?.type.endsWith('_pattern')) {
+    binding = declaration
+    declaration = declaration.parent
+  }
+  if (!declaration?.childForFieldName('name')?.equals(binding)) {
+    return false
+  }
+  if (declaration.type === 'variable_declarator') {
+    declaration = declaration.parent
+  }
+  if (declaration?.parent?.type === 'ambient_declaration') {
+    declaration = declaration.parent
+  }
+  const statement = declaration?.parent
   return (
-    /^\s*export\b/.test(lines[lineNumber - 1] ?? '') ||
-    /^\s*export\s*(?:declare\s+)?$/.test(lines[lineNumber - 2] ?? '')
+    statement?.type === 'export_statement' &&
+    statement.parent?.type === 'program' &&
+    !statement.children.some((child) => child?.type === 'default')
+  )
+}
+
+function siteKey(site: SymbolDefinitionSite): string {
+  return `${site.line}:${site.column}`
+}
+
+function readModuleExports(
+  grammarId: TreeSitterGrammarId,
+  sourceText: string,
+  symbolName: string,
+  requireExport: boolean
+): Promise<{
+  links: BarrelReexportLink[]
+  localExport: string | null
+  exportedBindings: Set<string>
+}> {
+  const maybeHasLinks = POSSIBLE_EXPORT_LIST.test(sourceText)
+  const empty = { links: [], localExport: null, exportedBindings: new Set<string>() }
+  if (!symbolName || (!maybeHasLinks && (!requireExport || !sourceText.includes('export')))) {
+    return Promise.resolve(empty)
+  }
+  return withParsedTree(
+    grammarId,
+    sourceText,
+    (tree, grammar) => {
+      const cleanText = maybeHasLinks ? maskNonCode(sourceText, tree.rootNode) : ''
+      const links = findReexportLinks(cleanText, symbolName)
+      const localExport = findLocalExportName(cleanText, symbolName)
+      const exportedBindings = new Set<string>()
+      if (
+        !localExport &&
+        !links.some((link) => !link.isWildcard) &&
+        (requireExport || links.length > 0) &&
+        sourceText.includes(symbolName)
+      ) {
+        for (const { name, node } of grammar.query.captures(tree.rootNode)) {
+          if (name === 'name' && node.text === symbolName && isExportedBinding(node)) {
+            exportedBindings.add(siteKey(nodeToSite(node)))
+          }
+        }
+      }
+      return { links, localExport, exportedBindings }
+    },
+    empty
   )
 }
 
@@ -92,12 +126,8 @@ function findLocalExportName(cleanText: string, symbolName: string): string | nu
   return null
 }
 
-/** Finds explicit `export { ... } from`, `export * as ns from`, and `export * from` links for `symbolName`. */
-export function findReexportLinksInText(
-  sourceText: string,
-  symbolName: string
-): BarrelReexportLink[] {
-  return symbolName ? findReexportLinks(stripCommentsPreservingStrings(sourceText), symbolName) : []
+export function findReexportLinksInText(sourceText: string, symbolName: string) {
+  return readModuleExports('javascript', sourceText, symbolName, false).then(({ links }) => links)
 }
 
 function findReexportLinks(cleanText: string, symbolName: string): BarrelReexportLink[] {
@@ -208,14 +238,18 @@ export async function resolveEcmascriptImportDefinitions(
     if (params.signal?.aborted) {
       return []
     }
-    const cleanText = currentContent.includes('export')
-      ? stripCommentsPreservingStrings(currentContent)
-      : ''
-    const links = findReexportLinks(cleanText, symbolName)
+    const { links, localExport, exportedBindings } = await readModuleExports(
+      grammarId,
+      currentContent,
+      symbolName,
+      requireExport
+    )
+    if (params.signal?.aborted) {
+      return []
+    }
     const explicitLinks = links.filter((link) => !link.isWildcard)
     let fallback: SymbolDefinitionSite[] = []
     if (explicitLinks.length === 0) {
-      const localExport = findLocalExportName(cleanText, symbolName)
       const localName = localExport ?? symbolName
       const sites =
         localName === 'default'
@@ -227,14 +261,11 @@ export async function resolveEcmascriptImportDefinitions(
       if (localExport || (!requireExport && links.length === 0)) {
         return sites.map((site) => ({ ...currentTarget, ...site }))
       }
-      const lines = cleanText.split(/\r?\n/)
-      const exportedSites = sites.filter((site) => isDeclarationExported(lines, site.line))
+      const exportedSites = sites.filter((site) => exportedBindings.has(siteKey(site)))
       if (exportedSites.length > 0) {
         return exportedSites.map((site) => ({ ...currentTarget, ...site }))
       }
-      if (!requireExport) {
-        fallback = sites
-      }
+      fallback = requireExport ? [] : sites
     }
 
     for (const link of explicitLinks.length > 0 ? explicitLinks : links) {

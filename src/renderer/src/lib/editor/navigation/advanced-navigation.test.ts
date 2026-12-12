@@ -90,6 +90,56 @@ describe('Multi-hop barrel re-exports (F12 + Hover)', () => {
     clearTsconfigPathsCache()
   })
 
+  it.each([
+    {
+      name: 'ignores template text that looks like a named re-export',
+      barrel: [
+        'const example = `',
+        "export { pay } from './other.js';",
+        '`;',
+        'export function pay(amount) {}'
+      ].join('\n'),
+      line: 4,
+      signature: 'export function pay(amount) {}'
+    },
+    {
+      name: 'prefers a multiline exported binding to a wildcard re-export',
+      barrel: "export const\n  pay = (amount) => amount;\nexport * from './other.js';",
+      line: 2,
+      signature: 'pay = (amount) => amount;'
+    }
+  ])('$name', async ({ barrel, line, signature }) => {
+    const files: Record<string, string> = {
+      '/repo/index.js': barrel,
+      '/repo/other.js': 'export function pay(legacy) {}'
+    }
+    const host: DefinitionSearchHost = {
+      searchFiles: async () => ({ files: [], totalMatches: 0, truncated: false }),
+      readFile: async (p) => (files[p] ? { content: files[p] } : null),
+      pathsExist: async (paths) => paths.map((p) => p in files)
+    }
+    const request = {
+      worktreePath: '/repo',
+      filePath: '/repo/app.js',
+      relativePath: 'app.js',
+      languageId: 'javascript',
+      sourceText: "import { pay } from './index.js';\npay(1);",
+      lineText: 'pay(1);',
+      lineNumber: 2,
+      column: 2,
+      symbolName: 'pay',
+      disableWorkspaceSearch: true
+    }
+
+    const definitions = await resolveSymbolDefinitions(request, host)
+    const hover = await resolveSymbolHoverPreview(request, host, () => 'javascript')
+    expect({
+      definitions: definitions.map((target) => `${target.relativePath}:${target.line}`),
+      hover: hover?.locationLabel,
+      signature: hover?.signature
+    }).toEqual({ definitions: [`index.js:${line}`], hover: `index.js:${line}`, signature })
+  })
+
   it('follows 2-hop export * and aliased named re-exports without workspace ripgrep and terminates on cycles', async () => {
     const files: Record<string, string> = {
       '/repo/src/index.ts': `export * from './sub'\n`,
@@ -429,13 +479,13 @@ describe('Code-review edge-case invariants', () => {
 
   it('enforces export visibility on wildcard barrels, diamond shorter-hop revisits, block comments, and export * as default', async () => {
     expect(
-      findReexportLinksInText(
+      await findReexportLinksInText(
         `/* export { runTask } from './old' */\nexport { runTask } from './cur'`,
         'runTask'
       )
     ).toEqual([{ specifier: './cur', exportedName: 'runTask', isDefault: false }])
 
-    expect(findReexportLinksInText(`export * as default from './tools'`, 'default')).toEqual([
+    expect(await findReexportLinksInText(`export * as default from './tools'`, 'default')).toEqual([
       { specifier: './tools', exportedName: 'default', isDefault: false, isNamespace: true }
     ])
 
