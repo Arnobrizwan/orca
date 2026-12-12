@@ -50,9 +50,16 @@ function* iterateTerminalHttpUrlCandidates(
     }
 
     const rawEndIndex = findHttpUrlCandidateEnd(lineText, startIndex)
-    const endIndex = trimHttpUrlTrailingPunctuation(lineText, startIndex, rawEndIndex)
     searchStart = Math.max(rawEndIndex, startIndex + 1)
-    if (endIndex <= startIndex || rawEndIndex - startIndex > TERMINAL_HTTP_URL_MAX_LENGTH) {
+    // Why: punctuation at the scan limit might be inside an overlength URL.
+    if (
+      rawEndIndex - startIndex > TERMINAL_HTTP_URL_MAX_LENGTH &&
+      !isDefiniteHttpUrlEnd(lineText, rawEndIndex)
+    ) {
+      continue
+    }
+    const endIndex = trimHttpUrlTrailingPunctuation(lineText, startIndex, rawEndIndex)
+    if (endIndex <= startIndex || endIndex - startIndex > TERMINAL_HTTP_URL_MAX_LENGTH) {
       continue
     }
 
@@ -93,6 +100,16 @@ function findHttpUrlCandidateEnd(lineText: string, startIndex: number): number {
     index = closeIndex
   }
   return scanEnd
+}
+
+function isDefiniteHttpUrlEnd(lineText: string, index: number): boolean {
+  const code = lineText.charCodeAt(index)
+  return (
+    index === lineText.length ||
+    (isHttpUrlBodyTerminator(code) &&
+      !isHashbang(lineText, index) &&
+      (code !== 0x28 || lineText.charCodeAt(index - 1) === 0x5d))
+  )
 }
 
 // Why only checked at a `(`: a per-character path check slowed the scan of every url.

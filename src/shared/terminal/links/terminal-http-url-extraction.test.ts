@@ -38,6 +38,28 @@ describe('terminal http url parentheses', () => {
     expect(Array.from(line.matchAll(globalRegex), (match) => match[0])).toEqual(urls)
   })
 
+  it('caps the hashbang URL after trimming trailing prose punctuation', () => {
+    const prefix = 'https://example.com/#!/'
+    const url = prefix + 'a'.repeat(2048 - prefix.length)
+    const line = `See ${url}. and https://example.com/next`
+    const links = extractTerminalHttpLinks(line)
+    expect(links.map((link) => line.slice(link.startIndex, link.endIndex))).toEqual([
+      url,
+      'https://example.com/next'
+    ])
+  })
+
+  it('does not truncate a hashbang URL that continues past the limit', () => {
+    const prefix = 'https://example.com/#!/'
+    const url = prefix + 'a'.repeat(2048 - prefix.length)
+    const nextUrl = 'https://example.com/next'
+    for (const suffix of ['a.', '.more', `${'.'.repeat(4096)}a`]) {
+      expect(
+        extractTerminalHttpLinks(`${url}${suffix} ${nextUrl}`).map((link) => link.url)
+      ).toEqual([nextUrl])
+    }
+  })
+
   it.each(['const prefix = "https://" + host', 'https://. ', 'https://? x', 'https://[ '])(
     'matches no bare scheme in %s',
     (line) => {
