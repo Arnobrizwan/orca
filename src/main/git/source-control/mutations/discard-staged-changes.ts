@@ -59,9 +59,19 @@ export async function discardStagedChanges(
     if (!Buffer.from(patch).equals(bytes) || GITLINK_PATCH_HEADER.test(patch)) {
       throw new Error('The staged changes cannot be safely reversed as a patch.')
     }
-    // Git requires the working copies and index to agree before reverse-applying to either.
+    // Keep Git's index/worktree safety check strict even when checkout defaults relax stat checks.
     await gitExecFileAsync(
-      ['apply', '--reverse', '--index', '--whitespace=nowarn', '--no-ignore-whitespace'],
+      [
+        '-c',
+        'core.checkStat=default',
+        '-c',
+        'core.trustctime=true',
+        'apply',
+        '--reverse',
+        '--index',
+        '--whitespace=nowarn',
+        '--no-ignore-whitespace'
+      ],
       { ...gitOptions, stdin: patch }
     )
   } catch (cause) {
