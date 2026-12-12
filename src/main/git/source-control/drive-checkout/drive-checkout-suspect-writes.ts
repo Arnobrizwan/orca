@@ -40,7 +40,8 @@ export async function redoWriteForDriveCheckoutSuspects(
   worktreePath: string,
   pathspecs: readonly string[],
   write: DriveCheckoutSuspectWrite,
-  options: GitRuntimeOptions
+  options: GitRuntimeOptions,
+  beforeStart?: () => Promise<boolean>
 ): Promise<void> {
   const suspects = driveCheckoutSuspectsWithin(worktreePath, pathspecs, options)
   if (suspects.length === 0) {
@@ -56,6 +57,6 @@ export async function redoWriteForDriveCheckoutSuspects(
     options
   )
   for (const args of commands) {
-    await gitExecFileAsync(args, gitOptionsForWorktree(worktreePath, options))
+    await gitExecFileAsync(args, { ...gitOptionsForWorktree(worktreePath, options), beforeStart })
   }
 }

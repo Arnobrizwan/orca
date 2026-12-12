@@ -1,4 +1,8 @@
+import { lstat } from 'node:fs/promises'
 import * as path from 'node:path'
+import { forEachWithConcurrency } from '../../../../shared/concurrency/map-with-concurrency'
+import { isDefinitiveAbsence } from '../../../../shared/errors/definitive-filesystem-absence'
+import { resolveWorktreeHostPath } from '../../../../shared/git/metadata/git-metadata-path'
 import {
   removeSafeUntrackedDiscardTarget,
   removeSafeUntrackedDiscardTargets
@@ -22,6 +26,31 @@ import {
 
 const DISCARD_WRITE = ['restore', '--worktree'] as const
 
+function guardTrackedRestore(
+  worktreePath: string,
+  indexFilePaths: Iterable<string>,
+  options: GitRuntimeOptions
+): () => Promise<boolean> {
+  const hostWorktree = resolveWorktreeHostPath(worktreePath, options) ?? worktreePath
+  const files = [...indexFilePaths]
+  return async () => {
+    await forEachWithConcurrency(files, 16, async (file) => {
+      const stats = await lstat(path.resolve(hostWorktree, file)).catch((error: unknown) => {
+        if (!isDefinitiveAbsence(error)) {
+          throw error
+        }
+      })
+      // Git restore can recursively delete a directory at a tracked file path, including ignored files.
+      if (stats?.isDirectory()) {
+        throw new Error(
+          `Cannot restore "${file}" because a directory is in its place. Move the directory, then try again.`
+        )
+      }
+    })
+    return true
+  }
+}
+
 export async function discardChanges(
   worktreePath: string,
   filePath: string,
@@ -43,13 +72,21 @@ export async function discardChanges(
     const intentToAdd =
       emptyIndexEntry && (await listIntentToAddPaths(worktreePath, [filePath], options)).size > 0
     if (tracked && !intentToAdd) {
+      const beforeStart = guardTrackedRestore(worktreePath, trackedEntries.nonGitlinkPaths, options)
       await gitExecFileAsync(
         ['restore', '--worktree', '--', literalPathspec(filePath, worktreePath, options)],
         {
-          ...gitOptionsForWorktree(worktreePath, options)
+          ...gitOptionsForWorktree(worktreePath, options),
+          beforeStart
         }
       )
-      await redoWriteForDriveCheckoutSuspects(worktreePath, [filePath], DISCARD_WRITE, options)
+      await redoWriteForDriveCheckoutSuspects(
+        worktreePath,
+        [filePath],
+        DISCARD_WRITE,
+        options,
+        beforeStart
+      )
       return
     }
 
@@ -117,6 +154,11 @@ export async function bulkDiscardChanges(
         : new Set<string>()
     const restorePaths = trackedPaths.filter((filePath) => !intentToAddPaths.has(filePath))
     const intentToAddList = [...intentToAddPaths]
+    const beforeStart = guardTrackedRestore(
+      worktreePath,
+      [...trackedEntries.nonGitlinkPaths].filter((file) => !intentToAddPaths.has(file)),
+      options
+    )
     await removeSafeUntrackedDiscardTargets(
       worktreePath,
       [...untrackedPaths, ...intentToAddList],
@@ -143,12 +185,19 @@ export async function bulkDiscardChanges(
           ['restore', '--worktree', '--pathspec-from-file=-', '--pathspec-file-nul'],
           {
             ...gitOptionsForWorktree(worktreePath, options),
+            beforeStart,
             stdin: encodeGitPathspecs(
               restorePaths.map((filePath) => literalPathspec(filePath, worktreePath, options))
             )
           }
         )
-        await redoWriteForDriveCheckoutSuspects(worktreePath, restorePaths, DISCARD_WRITE, options)
+        await redoWriteForDriveCheckoutSuspects(
+          worktreePath,
+          restorePaths,
+          DISCARD_WRITE,
+          options,
+          beforeStart
+        )
       }
     )
   } finally {
