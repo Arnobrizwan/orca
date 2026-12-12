@@ -68,6 +68,11 @@ describe('markdown line edits', () => {
     )
   })
 
+  it('rejects fence markers more than three columns inside their container', () => {
+    expect(enter('    ```\n    foo\n    ```\n\nSend me|')).toBeNull()
+    expect(enter('- item\n\n    ```text\n    code|')).toBe('- item\n\n    ```text\n    code\n    |')
+  })
+
   it('leaves an unclosed block on two blank lines, closing its fence', () => {
     expect(enter('```py\nx = 1\n\n|')).toBe('```py\nx = 1\n```\n|')
     expect(enter('  ````\nx\n\n  |')).toBe('  ````\nx\n  ````\n|')

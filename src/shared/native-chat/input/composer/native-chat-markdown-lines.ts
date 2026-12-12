@@ -143,20 +143,31 @@ export function* fencedLines(text: string, from = 0): Generator<FencedLine> {
         line.text.slice(listed.contentStart).trim() === '')
         ? null
         : listed
-    while (!blank && items.length > 0 && items.at(-1)!.contentColumn > (item?.width ?? indent)) {
+    const fence = openingFence(line.text)
+    const content = item ? line.text.slice(item.contentStart) : line.text
+    const paragraphText =
+      content.trim() !== '' &&
+      !THEMATIC_BREAK.test(content) &&
+      !/^ {0,3}(?:#{1,6}(?:[ \t]|$)|>)/.test(content)
+    // Dedented paragraph text can continue a list item; a new block cannot.
+    const lazy = paragraph && !item && paragraphText && fence?.column !== indent
+    while (
+      !blank &&
+      !lazy &&
+      items.length > 0 &&
+      items.at(-1)!.contentColumn > (item?.width ?? indent)
+    ) {
       items.pop()
     }
     if (item) {
       items.push(item)
     }
-    const fence = openingFence(line.text)
-    block = fence && { fence, open: line, container: items.at(-1)?.contentColumn ?? 0 }
-    paragraph =
-      !blank &&
-      !item &&
-      !fence &&
-      !THEMATIC_BREAK.test(line.text) &&
-      !/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line.text)
+    const container = items.at(-1)?.contentColumn ?? 0
+    block =
+      fence && fence.column <= container + 3 && (item || fence.column === indent)
+        ? { fence, open: line, container }
+        : null
+    paragraph = !block && paragraphText && (paragraph || indent <= container + 3)
     yield { line, index, block, closes: false }
   }
 }
