@@ -11,8 +11,9 @@ const HTTP_URL_EXCLUDED_CHARS = String.raw`\s"'!*(){}|\\^<>\x60`
 /** A bracketed IPv6 host after the scheme, e.g. `user@[::1]`; its `]` is not trailing punctuation. */
 export const IPV6_HTTP_HOST_SOURCE = String.raw`(?:(?:${NOT_PROSE_URL_TERMINATOR}[^${HTTP_URL_EXCLUDED_CHARS}\/?#\[\]])*@)?\[[\dA-Fa-f:.]+\]`
 
+const HTTP_URL_HASHBANG_SOURCE = String.raw`#!(?=\/)`
 // Why no `](`: in `[https://a.com/x](https://a.com/y)` it starts a markdown link target, not a path `(...)`.
-const PROSE_HTTP_URL_CHAR_SOURCE = String.raw`(?:(?!\]\()${NOT_PROSE_URL_TERMINATOR}[^${HTTP_URL_EXCLUDED_CHARS}])`
+const PROSE_HTTP_URL_CHAR_SOURCE = String.raw`(?:${HTTP_URL_HASHBANG_SOURCE}|(?!\]\()${NOT_PROSE_URL_TERMINATOR}[^${HTTP_URL_EXCLUDED_CHARS}])`
 const PROSE_HTTP_URL_LAST_CHAR_SOURCE = String.raw`${NOT_PROSE_URL_TERMINATOR}[^\s"':,.!?{}|\\^~\[\]\x60()<>]`
 const PROSE_HTTP_URL_PARENS_SOURCE = String.raw`\(${PROSE_HTTP_URL_CHAR_SOURCE}*\)`
 const PROSE_HTTP_URL_HOST_CHAR_SOURCE = String.raw`(?:${NOT_PROSE_URL_TERMINATOR}[^${HTTP_URL_EXCLUDED_CHARS}\/?#])`
@@ -20,7 +21,7 @@ const PROSE_HTTP_URL_HOST_CHAR_SOURCE = String.raw`(?:${NOT_PROSE_URL_TERMINATOR
 // Why parens only after `/`, `?` or `#`: `https://a.com(note)` is a host and a remark, `/wiki/Foo_(bar)` a title.
 const PROSE_HTTP_URL_BODY_SOURCE =
   String.raw`${PROSE_HTTP_URL_HOST_CHAR_SOURCE}*` +
-  String.raw`(?:[\/?#](?:${PROSE_HTTP_URL_CHAR_SOURCE}|${PROSE_HTTP_URL_PARENS_SOURCE})*` +
+  String.raw`(?:(?:${HTTP_URL_HASHBANG_SOURCE}|[\/?#])(?:${PROSE_HTTP_URL_CHAR_SOURCE}|${PROSE_HTTP_URL_PARENS_SOURCE})*` +
   String.raw`(?:${PROSE_HTTP_URL_LAST_CHAR_SOURCE}|${PROSE_HTTP_URL_PARENS_SOURCE})` +
   String.raw`|${PROSE_HTTP_URL_LAST_CHAR_SOURCE})`
 

@@ -13,7 +13,10 @@ const CASES: [line: string, url: string][] = [
   ['https://example.com(note)', 'https://example.com'],
   ['https://example.com/a(b c)', 'https://example.com/a'],
   ['https://x.com/a]b', 'https://x.com/a]b'],
-  ['https://x.com/a_(b)]', 'https://x.com/a_(b)']
+  ['https://x.com/a_(b)]', 'https://x.com/a_(b)'],
+  ['See http://localhost:4200/#!/projects/42!', 'http://localhost:4200/#!/projects/42'],
+  ['http://[::1]:4200#!/projects/42.', 'http://[::1]:4200#!/projects/42'],
+  ['https://example.com/a!note', 'https://example.com/a']
 ]
 
 const MARKDOWN_LINK_CASES: [line: string, urls: string[]][] = [

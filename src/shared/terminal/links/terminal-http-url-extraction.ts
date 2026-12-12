@@ -78,7 +78,7 @@ function findHttpUrlCandidateEnd(lineText: string, startIndex: number): number {
   let pathStarted = false
   for (let index = startIndex; index < scanEnd; index += 1) {
     const code = lineText.charCodeAt(index)
-    if (!isHttpUrlBodyTerminator(code)) {
+    if (isHashbang(lineText, index) || !isHttpUrlBodyTerminator(code)) {
       continue
     }
     // Why stop at `](`: in `[https://a.com/x](https://a.com/y)` it starts a markdown link target.
@@ -111,7 +111,7 @@ function hasHttpUrlPath(lineText: string, startIndex: number, endIndex: number):
 function findClosingParen(lineText: string, openIndex: number, scanEnd: number): number {
   for (let index = openIndex + 1; index < scanEnd; index += 1) {
     const code = lineText.charCodeAt(index)
-    if (isHttpUrlBodyTerminator(code)) {
+    if (isHttpUrlBodyTerminator(code) && !isHashbang(lineText, index)) {
       return code === 0x29 ? index : -1
     }
   }
@@ -134,6 +134,14 @@ function trimHttpUrlTrailingPunctuation(
     endIndex -= 1
   }
   return endIndex
+}
+
+function isHashbang(lineText: string, index: number): boolean {
+  return (
+    lineText.charCodeAt(index) === 0x21 &&
+    lineText.charCodeAt(index - 1) === 0x23 &&
+    lineText.charCodeAt(index + 1) === 0x2f
+  )
 }
 
 function isHttpUrlBodyTerminator(code: number): boolean {
