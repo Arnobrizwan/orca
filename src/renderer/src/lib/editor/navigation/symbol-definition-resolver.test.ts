@@ -451,6 +451,54 @@ describe('resolveSymbolDefinitions', () => {
     ])
   })
 
+  it.each([
+    ['ordinary source', []],
+    ['a skipped first line', [`//${'x'.repeat(4_000)}`]],
+    ['oversized source', ['', `//${'x'.repeat(600_000)}`]]
+  ])(
+    'resolves the right edge of a re-export without treating it as a local import in %s',
+    async (_case, prefix) => {
+      const declaration = `export { pay as publicPay } from './old.js'`
+      const reference = 'publicPay()'
+      const lines = [...prefix, declaration, `import { publicPay } from './current.js'`, reference]
+      const files = new Map([
+        ['/repo/src/old.js', 'export function pay() {}'],
+        ['/repo/src/current.js', 'export function publicPay() {}']
+      ])
+      const host: DefinitionSearchHost = {
+        searchFiles: async () => ({ files: [], totalMatches: 0, truncated: false }),
+        pathsExist: async (paths) => paths.map((filePath) => files.has(filePath)),
+        readFile: async (filePath) => {
+          const content = files.get(filePath)
+          return content ? { content } : null
+        }
+      }
+      const resolve = (lineNumber: number, column: number) =>
+        resolveSymbolDefinitions(
+          {
+            worktreePath: '/repo',
+            filePath: '/repo/src/index.ts',
+            relativePath: 'src/index.ts',
+            languageId: 'typescript',
+            sourceText: lines.join('\n'),
+            lineText: lines[lineNumber - 1],
+            lineNumber,
+            column,
+            symbolName: 'publicPay',
+            disableWorkspaceSearch: true
+          },
+          host
+        )
+
+      expect((await resolve(prefix.length + 1, 26)).map((target) => target.relativePath)).toEqual([
+        'src/old.js'
+      ])
+      expect((await resolve(lines.length, 4)).map((target) => target.relativePath)).toEqual([
+        'src/current.js'
+      ])
+    }
+  )
+
   it('ranks implementation files ahead of tests via ripgrep + tree-sitter', async () => {
     const files: Record<string, string> = {
       '/repo/src/utils.test.ts': 'function helperFn() {}\nhelperFn()\n',
