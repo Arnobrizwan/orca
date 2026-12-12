@@ -72,7 +72,8 @@ export function useCsvClipboard({
     const initialRevision = revision.current
     try {
       const text = await window.api.ui.readClipboardText()
-      if (!mounted.current || (requireOwnerFocus && !ownsFocus())) {
+      // A text-only read cannot distinguish an empty clipboard from an empty text payload.
+      if (text === '' || !mounted.current || (requireOwnerFocus && !ownsFocus())) {
         return
       }
       if (initialRevision !== revision.current) {
@@ -119,7 +120,9 @@ export function useCsvClipboard({
       return
     }
     event.preventDefault()
-    pasteText(event.clipboardData.getData('text/plain'))
+    if (event.clipboardData.types.includes('text/plain')) {
+      pasteText(event.clipboardData.getData('text/plain'))
+    }
   }
   useEffect(() => {
     const handle = (event: Event): void => {
