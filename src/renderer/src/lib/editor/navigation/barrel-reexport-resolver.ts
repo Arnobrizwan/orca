@@ -72,34 +72,24 @@ function stripCommentsPreservingStrings(text: string): string {
   return out
 }
 
-function isDeclarationExported(
-  sourceText: string,
-  lineNumber: number,
-  symbolName: string
-): boolean {
-  const clean = stripCommentsPreservingStrings(sourceText)
-  const lines = clean.split(/\r?\n/)
-  const declLine = lines[lineNumber - 1] ?? ''
-  if (/^\s*export\b/.test(declLine)) {
-    return true
-  }
-  const prevLine = lineNumber > 1 ? (lines[lineNumber - 2] ?? '') : ''
-  if (/^\s*export\s*(?:declare\s+)?$/.test(prevLine)) {
-    return true
-  }
-  for (const match of clean.matchAll(LOCAL_EXPORT_LIST_PATTERN)) {
+function isDeclarationExported(lines: readonly string[], lineNumber: number): boolean {
+  return (
+    /^\s*export\b/.test(lines[lineNumber - 1] ?? '') ||
+    /^\s*export\s*(?:declare\s+)?$/.test(lines[lineNumber - 2] ?? '')
+  )
+}
+
+function findLocalExportName(cleanText: string, symbolName: string): string | null {
+  for (const match of cleanText.matchAll(LOCAL_EXPORT_LIST_PATTERN)) {
     for (const rawItem of match[1].split(',')) {
       const item = rawItem.replace(/^\s*type\s+/, '').trim()
-      if (!item) {
-        continue
-      }
       const alias = ALIAS_EXPORT_PATTERN.exec(item)
       if ((alias ? alias[2] : item) === symbolName) {
-        return true
+        return alias ? alias[1] : item
       }
     }
   }
-  return false
+  return null
 }
 
 /** Finds explicit `export { ... } from`, `export * as ns from`, and `export * from` links for `symbolName`. */
@@ -107,10 +97,10 @@ export function findReexportLinksInText(
   sourceText: string,
   symbolName: string
 ): BarrelReexportLink[] {
-  if (!symbolName) {
-    return []
-  }
-  const cleanText = stripCommentsPreservingStrings(sourceText)
+  return symbolName ? findReexportLinks(stripCommentsPreservingStrings(sourceText), symbolName) : []
+}
+
+function findReexportLinks(cleanText: string, symbolName: string): BarrelReexportLink[] {
   const links: BarrelReexportLink[] = []
   const seen = new Set<string>()
   const pushUnique = (link: BarrelReexportLink): void => {
@@ -171,10 +161,13 @@ export function findReexportLinksInText(
   return links
 }
 
-export type ResolveBarrelReexportParams = {
+type ModuleTarget = { filePath: string; relativePath: string }
+
+export type ResolveEcmascriptImportParams = {
   startFilePath: string
   startRelativePath: string
   startContent: string
+  startGrammar: TreeSitterGrammarId
   symbolName: string
   resolveSpecifier: (
     fromRelativePath: string,
@@ -194,10 +187,10 @@ export type ResolveBarrelReexportParams = {
   maxHops?: number
 }
 
-/** Follows up to `maxHops` barrel re-exports with global file budget and cycle protection. */
-export async function resolveThroughBarrelReexports(
-  params: ResolveBarrelReexportParams
-): Promise<({ filePath: string; relativePath: string } & SymbolDefinitionSite)[]> {
+/** Resolves exports within the existing barrel hop and file budgets. */
+export async function resolveEcmascriptImportDefinitions(
+  params: ResolveEcmascriptImportParams
+): Promise<(ModuleTarget & SymbolDefinitionSite)[]> {
   const maxHops = params.maxHops ?? MAX_REEXPORT_HOPS
   const visitedMaxHops = new Map<string, number>([
     [`${params.startFilePath}\0${params.symbolName}`, maxHops]
@@ -205,20 +198,50 @@ export async function resolveThroughBarrelReexports(
   let totalReads = 0
 
   const walk = async (
-    currentRelativePath: string,
+    currentTarget: ModuleTarget,
     currentContent: string,
+    grammarId: TreeSitterGrammarId,
     symbolName: string,
-    hopsLeft: number
-  ): Promise<({ filePath: string; relativePath: string } & SymbolDefinitionSite)[]> => {
-    if (hopsLeft <= 0 || totalReads >= MAX_TOTAL_VISITED_FILES || params.signal?.aborted) {
+    hopsLeft: number,
+    requireExport: boolean
+  ): Promise<(ModuleTarget & SymbolDefinitionSite)[]> => {
+    if (params.signal?.aborted) {
       return []
     }
-    const links = findReexportLinksInText(currentContent, symbolName)
-    for (const link of links) {
-      if (totalReads >= MAX_TOTAL_VISITED_FILES || params.signal?.aborted) {
+    const cleanText = currentContent.includes('export')
+      ? stripCommentsPreservingStrings(currentContent)
+      : ''
+    const links = findReexportLinks(cleanText, symbolName)
+    const explicitLinks = links.filter((link) => !link.isWildcard)
+    let fallback: SymbolDefinitionSite[] = []
+    if (explicitLinks.length === 0) {
+      const localExport = findLocalExportName(cleanText, symbolName)
+      const localName = localExport ?? symbolName
+      const sites =
+        localName === 'default'
+          ? await params.findDefaultExport(grammarId, currentContent)
+          : await params.findDefinitions(grammarId, currentContent, localName)
+      if (params.signal?.aborted) {
         return []
       }
-      const nextTarget = await params.resolveSpecifier(currentRelativePath, link.specifier)
+      if (localExport || (!requireExport && links.length === 0)) {
+        return sites.map((site) => ({ ...currentTarget, ...site }))
+      }
+      const lines = cleanText.split(/\r?\n/)
+      const exportedSites = sites.filter((site) => isDeclarationExported(lines, site.line))
+      if (exportedSites.length > 0) {
+        return exportedSites.map((site) => ({ ...currentTarget, ...site }))
+      }
+      if (!requireExport) {
+        fallback = sites
+      }
+    }
+
+    for (const link of explicitLinks.length > 0 ? explicitLinks : links) {
+      if (hopsLeft <= 0 || totalReads >= MAX_TOTAL_VISITED_FILES || params.signal?.aborted) {
+        break
+      }
+      const nextTarget = await params.resolveSpecifier(currentTarget.relativePath, link.specifier)
       if (!nextTarget || params.signal?.aborted) {
         continue
       }
@@ -238,34 +261,30 @@ export async function resolveThroughBarrelReexports(
       }
       totalReads += 1
       const fileData = await params.readFile(nextTarget.filePath).catch(() => null)
-      if (
-        !fileData ||
-        fileData.isBinary ||
-        fileData.content.length > MAX_PARSE_BYTES ||
-        params.signal?.aborted
-      ) {
+      if (!fileData || fileData.isBinary || fileData.content.length > MAX_PARSE_BYTES) {
         continue
       }
-      const rawSites = link.isDefault
-        ? await params.findDefaultExport(nextGrammar.id, fileData.content)
-        : await params.findDefinitions(nextGrammar.id, fileData.content, link.exportedName)
-      const sites = link.isWildcard
-        ? rawSites.filter((site) =>
-            isDeclarationExported(fileData.content, site.line, link.exportedName)
-          )
-        : rawSites
-      if (sites.length > 0) {
-        return sites.map((site) => ({ ...nextTarget, ...site }))
-      }
-      if (nextHops > 0) {
-        const deeper = await walk(nextTarget.relativePath, fileData.content, nextSymbol, nextHops)
-        if (deeper.length > 0) {
-          return deeper
-        }
+      const deeper = await walk(
+        nextTarget,
+        fileData.content,
+        nextGrammar.id,
+        nextSymbol,
+        nextHops,
+        link.isWildcard === true
+      )
+      if (deeper.length > 0) {
+        return deeper
       }
     }
-    return []
+    return params.signal?.aborted ? [] : fallback.map((site) => ({ ...currentTarget, ...site }))
   }
 
-  return walk(params.startRelativePath, params.startContent, params.symbolName, maxHops)
+  return walk(
+    { filePath: params.startFilePath, relativePath: params.startRelativePath },
+    params.startContent,
+    params.startGrammar,
+    params.symbolName,
+    maxHops,
+    false
+  )
 }

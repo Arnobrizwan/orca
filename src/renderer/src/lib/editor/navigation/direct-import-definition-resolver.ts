@@ -1,4 +1,4 @@
-import { resolveThroughBarrelReexports } from './barrel-reexport-resolver'
+import { resolveEcmascriptImportDefinitions } from './barrel-reexport-resolver'
 import { joinWorktreePath, resolveFirstExistingCandidatePaths } from './import-candidate-paths'
 import { findLocalSymbolImport, resolveImportTargetPath } from './import-path-resolver'
 import {
@@ -86,20 +86,12 @@ export async function resolveDirectImportDefinitions(
         return []
       }
       if (fileData && !fileData.isBinary && fileData.content.length <= MAX_PARSE_BYTES) {
-        const sites = localImport.isDefault
-          ? await params.findDefault(targetGrammar.id, fileData.content)
-          : await params.findDefs(targetGrammar.id, fileData.content, localImport.importedName)
-        if (signal?.aborted) {
-          return []
-        }
-        if (sites.length > 0) {
-          return sites.map((site) => ({ ...resolvedImport, ...site }))
-        }
-        if (family === 'ecmascript') {
-          const barrelHits = await resolveThroughBarrelReexports({
+        if (family === 'ecmascript' && targetGrammar.family === 'ecmascript') {
+          const moduleHits = await resolveEcmascriptImportDefinitions({
             startFilePath: resolvedImport.filePath,
             startRelativePath: resolvedImport.relativePath,
             startContent: fileData.content,
+            startGrammar: targetGrammar.id,
             symbolName: localImport.isDefault ? 'default' : localImport.importedName,
             resolveSpecifier: resolveSpecifierFrom,
             readFile: host.readFile,
@@ -107,8 +99,15 @@ export async function resolveDirectImportDefinitions(
             findDefaultExport: params.findDefault,
             signal
           })
-          if (barrelHits.length > 0) {
-            return barrelHits
+          if (signal?.aborted || moduleHits.length > 0) {
+            return moduleHits
+          }
+        } else {
+          const sites = localImport.isDefault
+            ? await params.findDefault(targetGrammar.id, fileData.content)
+            : await params.findDefs(targetGrammar.id, fileData.content, localImport.importedName)
+          if (signal?.aborted || sites.length > 0) {
+            return signal?.aborted ? [] : sites.map((site) => ({ ...resolvedImport, ...site }))
           }
         }
       }
