@@ -4,7 +4,7 @@ import type { RuntimeClientTarget } from '../../../../../../shared/remote-runtim
 import { toast } from 'sonner'
 import { sourceControlConnectionId, useSourceControlScope } from '../panel/worktree-scope'
 import { basename } from '@/lib/path'
-import { bulkUnstageRuntimeGitPaths } from '@/runtime/source-control/git/runtime-git-working-tree-client'
+import { discardStagedRuntimeGitPaths } from '@/runtime/source-control/git/runtime-git-working-tree-client'
 import { translate } from '@/i18n/i18n'
 import type { GitStatusEntry } from '../../../../../../shared/git/status/git-status-types'
 import {
@@ -95,10 +95,9 @@ export function useSourceControlDiscardConfirmation({
           // Aggregate per-file errors into one toast rather than spamming partial failures.
           const errors: unknown[] = []
           const result = await runDiscardAllForArea(area, paths, {
-            bulkUnstage: (filePaths) =>
-              bulkUnstageRuntimeGitPaths(
+            discardStaged: (filePaths) =>
+              discardStagedRuntimeGitPaths(
                 {
-                  // Route unstaging through workspace ownership rather than focused runtime.
                   target: requireGitOwnerTarget(activeRepoTarget),
                   worktreeId: activeWorktreeId,
                   worktreePath,
@@ -116,8 +115,8 @@ export function useSourceControlDiscardConfirmation({
           if (result.aborted) {
             toast.error(
               translate(
-                'auto.components.right.sidebar.SourceControl.a5e5a11090',
-                'Discard all failed — unable to unstage files before discard'
+                'auto.components.right.sidebar.SourceControl.discardStagedFailed',
+                'Could not discard staged changes'
               ),
               { description: readGitCommandFailureMessage(errors[0]) }
             )

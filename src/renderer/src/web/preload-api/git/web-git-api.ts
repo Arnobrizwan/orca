@@ -271,10 +271,19 @@ export function createGitApi(): NonNullable<Partial<PreloadApi>['git']> {
       mutateGitPaths('git.bulkUnstage', worktreePath, filePaths),
     discard: async ({ worktreePath, filePath }) =>
       mutateGitPath('git.discard', worktreePath, filePath),
-    bulkDiscard: async ({ worktreePath, filePaths }) => {
+    bulkDiscard: async ({ worktreePath, filePaths, stagedPaths }) => {
+      if (stagedPaths) {
+        const worktree = await resolveRuntimeWorktreeByPath(worktreePath)
+        return callRuntimeResult<{ discardedStaged: true }>('git.bulkDiscard', {
+          worktree: toRuntimeWorktreeSelector(worktree.id),
+          filePaths: [],
+          stagedPaths
+        })
+      }
       for (const filePath of filePaths) {
         await mutateGitPath('git.discard', worktreePath, filePath)
       }
+      return undefined
     },
     remoteFileUrl: async ({ worktreePath, relativePath, line, endLine }) => {
       const worktree = await resolveRuntimeWorktreeByPath(worktreePath)

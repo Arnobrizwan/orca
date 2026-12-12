@@ -153,6 +153,36 @@ export async function bulkUnstageRuntimeGitPaths(
   )
 }
 
+export async function discardStagedRuntimeGitPaths(
+  context: RuntimeGitContext,
+  stagedPaths: string[]
+): Promise<void> {
+  const target = context.target
+  // Older hosts ignore stagedPaths; empty ordinary paths make their request a no-op.
+  const receipt =
+    target.kind === 'local' || !context.worktreeId
+      ? await window.api.git.bulkDiscard({
+          worktreePath: resolveLocalWorktreePath(context),
+          connectionId: context.connectionId,
+          filePaths: [],
+          stagedPaths
+        })
+      : await callRuntimeRpc<{ discardedStaged?: true }>(
+          target,
+          'git.bulkDiscard',
+          { worktree: toRuntimeWorktreeSelector(context.worktreeId), filePaths: [], stagedPaths },
+          { timeoutMs: 15_000 }
+        )
+  if (receipt?.discardedStaged !== true) {
+    throw new Error(
+      translate(
+        'auto.runtime.runtimeGitWorkingTreeClient.discardStagedNeedsNewerHost',
+        'Safe staged discard needs a newer Orca on this host. Update Orca, or use Unstage and review the changes before discarding.'
+      )
+    )
+  }
+}
+
 export async function bulkDiscardRuntimeGitPaths(
   context: RuntimeGitContext,
   filePaths: string[]

@@ -12,6 +12,7 @@ import {
   discardChanges,
   bulkDiscardChanges
 } from '../../../git/source-control/mutations/discard-changes'
+import { discardStagedChanges } from '../../../git/source-control/mutations/discard-staged-changes'
 import { resolveRegisteredWorktreePath } from '../../worktrees/removal/registered-worktree-roots-cache'
 import {
   getLocalGitOptionsForRegisteredWorktree,
@@ -120,16 +121,30 @@ export function registerFilesystemGitIndexHandlers(
     'git:bulkDiscard',
     async (
       _event,
-      args: { worktreePath: string; filePaths: string[]; connectionId?: string }
-    ): Promise<void> => {
+      args: {
+        worktreePath: string
+        filePaths: string[]
+        connectionId?: string
+        stagedPaths?: string[]
+      }
+    ): Promise<void | { discardedStaged: true }> => {
       requireReachableGitRoute(getConnectionExecutionHostId(args.connectionId))
       const worktreePath = await resolveRegisteredWorktreePath(args.worktreePath, store)
-      const filePaths = args.filePaths.map((p) => validateGitRelativeFilePath(worktreePath, p))
+      const filePaths = (args.stagedPaths ?? args.filePaths).map((p) =>
+        validateGitRelativeFilePath(worktreePath, p)
+      )
       const gitOptions = getLocalGitOptionsForRegisteredWorktree(
         store,
         args.worktreePath,
         worktreePath
       )
+      if (args.stagedPaths) {
+        await discardStagedChanges(worktreePath, filePaths, {
+          ...gitOptions,
+          admissionTier: 'interactive'
+        })
+        return { discardedStaged: true }
+      }
       await bulkDiscardChanges(worktreePath, filePaths, {
         ...gitOptions,
         admissionTier: 'interactive'

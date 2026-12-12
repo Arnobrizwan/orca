@@ -63,8 +63,8 @@ export function getUnstageAllPaths(entries: readonly GitStatusEntry[]): string[]
 }
 
 export type DiscardAllDeps = {
-  /** Unstage the given paths in one IPC round-trip. Only called for 'staged'. */
-  bulkUnstage: (paths: string[]) => Promise<void>
+  /** Reverse staged changes only if the host can safely mutate the index and worktree together. */
+  discardStaged: (paths: string[]) => Promise<void>
   /** Optional bulk IPC; omission retains per-file behavior for older surfaces/tests. */
   discardMany?: (paths: string[]) => Promise<void>
   /** Discard a single path (restore from the index, or remove an untracked file). */
@@ -78,11 +78,10 @@ export type DiscardAllResult = {
   discarded: string[]
   /** Paths whose `discardOne` call rejected. Best-effort: the loop continues past these. */
   failed: string[]
-  /** True only when bulk unstage failed before discarding; per-file failures populate failed instead. */
+  /** Staged discard refused; never retry through ordinary discard. */
   aborted: boolean
 }
 
-/** Unstage before discard so staged deltas cannot survive; abort on unstage failure, then continue best-effort past individual failures. */
 export async function runDiscardAllForArea(
   area: DiscardAllArea,
   paths: readonly string[],
@@ -94,7 +93,8 @@ export async function runDiscardAllForArea(
 
   if (area === 'staged') {
     try {
-      await deps.bulkUnstage([...paths])
+      await deps.discardStaged([...paths])
+      return { discarded: [...paths], failed: [], aborted: false }
     } catch (error) {
       deps.onError?.(error)
       return { discarded: [], failed: [], aborted: true }

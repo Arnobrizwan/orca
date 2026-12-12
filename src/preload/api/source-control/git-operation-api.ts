@@ -188,5 +188,6 @@ export type GitOperationApi = {
     worktreePath: string
     filePaths: string[]
     connectionId?: string
-  }) => Promise<void>
+    stagedPaths?: string[]
+  }) => Promise<void | { discardedStaged: true }>
 }

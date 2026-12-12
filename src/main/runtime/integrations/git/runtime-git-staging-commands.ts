@@ -69,11 +69,18 @@ export class RuntimeGitStagingCommands {
 
   async bulkDiscardRuntimeGitPaths(
     worktreeSelector: string,
-    filePaths: string[]
-  ): Promise<{ ok: true }> {
+    filePaths: string[],
+    stagedPaths?: string[]
+  ): Promise<{ ok: true; discardedStaged?: true }> {
     const target = await this.host.resolveRuntimeGitTarget(worktreeSelector)
     const relativePaths = filePaths.map((path) => normalizeRuntimeGitRelativePath(path))
-    await requireRuntimeGitProvider(target).bulkDiscardChanges(target.worktree.path, relativePaths)
+    const provider = requireRuntimeGitProvider(target)
+    if (stagedPaths) {
+      const relativeStagedPaths = stagedPaths.map((path) => normalizeRuntimeGitRelativePath(path))
+      await provider.discardStagedChanges(target.worktree.path, relativeStagedPaths)
+      return { ok: true, discardedStaged: true }
+    }
+    await provider.bulkDiscardChanges(target.worktree.path, relativePaths)
     return { ok: true }
   }
 
